@@ -92,16 +92,44 @@ document.addEventListener('DOMContentLoaded', () => {
       const payload = Object.fromEntries(formData.entries());
 
       try {
-        const response = await fetch(contactForm.action, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
+        // DayStar form handler first (saved, then sent with Amazon SES). The old sender below is the backup.
+        let delivered = false;
+        try {
+          const dsRes = await fetch('https://daystardigital.co/wp-json/dsat/v1/form', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              site: 'mirewood',
+              form: 'Event inquiry',
+              page: location.pathname,
+              data: {
+                first_name: payload.firstName || '',
+                last_name: payload.lastName || '',
+                email: payload.email || '',
+                phone: payload.phone || '',
+                event_date: payload.eventDate || '',
+                details: payload.details || '',
+              },
+            }),
+          });
+          const dsOut = await dsRes.json().catch(() => ({}));
+          delivered = dsRes.ok && dsOut.ok && (dsOut.status === 'sent' || dsOut.status === 'queued');
+        } catch {
+          delivered = false;
+        }
 
-        const result = await response.json().catch(() => ({}));
+        if (!delivered) {
+          const response = await fetch(contactForm.action, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
 
-        if (!response.ok) {
-          throw new Error(result.error || 'Something went wrong. Please try again.');
+          const result = await response.json().catch(() => ({}));
+
+          if (!response.ok) {
+            throw new Error(result.error || 'Something went wrong. Please try again.');
+          }
         }
 
         submitBtn.style.backgroundColor = '#526657'; // Success Green
