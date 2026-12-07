@@ -92,43 +92,36 @@ document.addEventListener('DOMContentLoaded', () => {
       const payload = Object.fromEntries(formData.entries());
 
       try {
-        // DayStar form handler first (saved, then sent with Amazon SES). The old sender below is the backup.
-        let delivered = false;
+        // DayStar mail service (Amazon SES) through this site's /api/contact. The older DayStar handler is the backup.
+        const fields = {
+          first_name: payload.firstName || '',
+          last_name: payload.lastName || '',
+          email: payload.email || '',
+          phone: payload.phone || '',
+          event_date: payload.eventDate || '',
+          message: payload.details || '',
+          website: payload.website || '',
+        };
+        let res = null;
+        let out = {};
         try {
+          res = await fetch('/api/contact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fields) });
+          out = await res.json().catch(() => ({}));
+        } catch {
+          res = null;
+        }
+        if (res && res.status === 400) throw new Error(out.error || 'Please check the form and try again.');
+
+        if (!(res && res.ok && out.ok === true) && !fields.website) {
           const dsRes = await fetch('https://daystardigital.co/wp-json/dsat/v1/form', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              site: 'mirewood',
-              form: 'Event inquiry',
-              page: location.pathname,
-              data: {
-                first_name: payload.firstName || '',
-                last_name: payload.lastName || '',
-                email: payload.email || '',
-                phone: payload.phone || '',
-                event_date: payload.eventDate || '',
-                details: payload.details || '',
-              },
-            }),
+            body: JSON.stringify({ site: 'mirewood', form: 'Event inquiry', page: location.pathname,
+              data: { first_name: fields.first_name, last_name: fields.last_name, email: fields.email, phone: fields.phone, event_date: fields.event_date, details: fields.message } }),
           });
           const dsOut = await dsRes.json().catch(() => ({}));
-          delivered = dsRes.ok && dsOut.ok && (dsOut.status === 'sent' || dsOut.status === 'queued');
-        } catch {
-          delivered = false;
-        }
-
-        if (!delivered) {
-          const response = await fetch(contactForm.action, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-          });
-
-          const result = await response.json().catch(() => ({}));
-
-          if (!response.ok) {
-            throw new Error(result.error || 'Something went wrong. Please try again.');
+          if (!(dsRes.ok && dsOut.ok && (dsOut.status === 'sent' || dsOut.status === 'queued'))) {
+            throw new Error('Sorry, your message did not go through. Please call 615-519-2951.');
           }
         }
 

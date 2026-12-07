@@ -1,83 +1,66 @@
-// Cloudflare Pages Function: POST /api/contact
-// Receives the "Let's Chat" inquiry form and emails it via Resend.
-// Requires an environment variable RESEND_API_KEY set in the Cloudflare
-// Pages project settings (Settings -> Environment Variables).
+// Cloudflare Pages Function: POST /api/contact sends the website form through the DayStar mail service
+// (api-mail.daystardigital.co): saved first, then emailed with Amazon SES from forms@mail.daystardigital.co,
+// with Reply-To set to the visitor's email so the business can just press Reply.
+// Made by scripts/forms-starter.mjs in daystar-site. Connect it on the DayStar dashboard: SEO Dashboard > Forms > Save and connect.
+// GET /api/contact tells the dashboard which sender this deploy uses, and a short fingerprint of its key (never the key).
 
-const NOTIFY_EMAIL = 'Tracihp12@icloud.com';
+import { sendForm } from "../_shared/dsform.js";
 
-function escapeHtml(value) {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+const SITE = "mirewood";
+const FORM = "Event inquiry";
+const PHONE = "615-519-2951";
+
+const EMAIL = /^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;
+const TRAPS = ["website", "company_website", "_gotcha", "botcheck", "honeypot"];
+const SKIP = /^(cf-turnstile-response|g-recaptcha-response|redirect|_next|_subject|access_key|form|site)$/;
+const line = (s, max) => String(s ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, max);
+// 500 on failure, never 502/504/520-527: Cloudflare swaps those for its own error page.
+const json = (obj, status = 200) => Response.json(obj, { status, headers: { "Cache-Control": "no-store" } });
+
+async function keyid(secret) {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("dsform-keyid|" + secret));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 12);
+}
+
+export async function onRequestGet({ env }) {
+  const secret = env.DS_LEAD_SECRET || "";
+  return json({ sender: "daystar", via: "api-mail", site: SITE, ready: secret.length >= 32, ...(secret ? { keyid: await keyid(secret) } : {}) });
 }
 
 export async function onRequestPost({ request, env }) {
-  let data;
+  let d;
   try {
-    data = await request.json();
-  } catch {
-    return Response.json({ error: 'Invalid request body.' }, { status: 400 });
+    const type = request.headers.get("Content-Type") || "";
+    d = type.includes("application/json") ? await request.json() : Object.fromEntries(await request.formData());
+  } catch { return json({ ok: false, error: "Bad request" }, 400); }
+  if (!d || typeof d !== "object") return json({ ok: false, error: "Bad request" }, 400);
+
+  // Hidden trap field: real visitors never fill it. A bot is told it worked.
+  if (TRAPS.some((k) => d[k])) return json({ ok: true });
+
+  const name = line(d.name || [d.first_name, d.last_name].filter(Boolean).join(" "), 120);
+  const email = line(d.email, 190);
+  const phone = line(d.phone, 40);
+  const message = String(d.message ?? "").trim().slice(0, 4000);
+  if (!name) return json({ ok: false, error: "Please enter your name." }, 400);
+  if (!EMAIL.test(email)) return json({ ok: false, error: "Please enter a valid email address." }, 400);
+  if (phone && phone.replace(/\D/g, "").length < 7) return json({ ok: false, error: "Please check the phone number." }, 400);
+
+  const fields = { name, email, ...(phone ? { phone } : {}) };
+  let extra = 0;
+  for (const [k, v] of Object.entries(d)) {
+    if (k in fields || ["first_name", "last_name", "message", ...TRAPS].includes(k) || SKIP.test(k) || extra >= 20) continue;
+    const value = line(v, 500);
+    if (value && /^[a-z0-9_\-]{1,40}$/i.test(k)) { fields[k] = value; extra++; }
   }
+  if (message) fields.message = message;
 
-  // Honeypot: bots fill every field, real users never see or fill this one.
-  if (data.company) {
-    return Response.json({ ok: true });
-  }
+  const ds = await sendForm(env, request, SITE, line(d.form, 80) || FORM, fields);
+  if (ds.delivered) return json({ ok: true });
+  console.error("DayStar mail service did not take the form:", ds.why);
+  return json({ ok: false, error: `Sorry, the message did not go through. Please call ${PHONE}.`, phone: PHONE }, 500);
+}
 
-  const firstName = (data.firstName || '').trim();
-  const lastName = (data.lastName || '').trim();
-  const email = (data.email || '').trim();
-  const phone = (data.phone || '').trim();
-  const eventDate = (data.eventDate || '').trim();
-  const details = (data.details || '').trim();
-
-  if (!firstName || !lastName || !email || !phone || !eventDate) {
-    return Response.json({ error: 'Please fill in all required fields.' }, { status: 400 });
-  }
-
-  const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailPattern.test(email)) {
-    return Response.json({ error: 'Please enter a valid email address.' }, { status: 400 });
-  }
-
-  if (!env.RESEND_API_KEY) {
-    return Response.json({ error: 'Email service is not configured.' }, { status: 500 });
-  }
-
-  const subject = `New Event Inquiry — ${firstName} ${lastName} (${eventDate})`;
-  const html = `
-    <h2>New Event Inquiry from Mirewood Events website</h2>
-    <p><strong>Name:</strong> ${escapeHtml(firstName)} ${escapeHtml(lastName)}</p>
-    <p><strong>Email:</strong> ${escapeHtml(email)}</p>
-    <p><strong>Phone:</strong> ${escapeHtml(phone)}</p>
-    <p><strong>Event Date:</strong> ${escapeHtml(eventDate)}</p>
-    <p><strong>Details:</strong></p>
-    <p>${escapeHtml(details).replace(/\n/g, '<br>') || '(none provided)'}</p>
-  `;
-
-  const resendResponse = await fetch('https://api.resend.com/emails', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${env.RESEND_API_KEY}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      from: 'Mirewood Events Website <inquiries@themirewood.com>',
-      to: [NOTIFY_EMAIL],
-      reply_to: email,
-      subject,
-      html,
-    }),
-  });
-
-  if (!resendResponse.ok) {
-    const errBody = await resendResponse.text();
-    console.error('Resend error:', errBody);
-    return Response.json({ error: 'Failed to send email.' }, { status: 502 });
-  }
-
-  return Response.json({ ok: true });
+export async function onRequest() {
+  return json({ ok: false, error: "Method not allowed" }, 405);
 }
