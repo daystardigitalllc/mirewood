@@ -113,16 +113,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (res && res.status === 400) throw new Error(out.error || 'Please check the form and try again.');
 
         if (!(res && res.ok && out.ok === true) && !fields.website) {
-          const dsRes = await fetch('https://daystardigital.co/wp-json/dsat/v1/form', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ site: 'mirewood', form: 'Event inquiry', page: location.pathname,
-              data: { first_name: fields.first_name, last_name: fields.last_name, email: fields.email, phone: fields.phone, event_date: fields.event_date, details: fields.message } }),
-          });
-          const dsOut = await dsRes.json().catch(() => ({}));
-          if (!(dsRes.ok && dsOut.ok && (dsOut.status === 'sent' || dsOut.status === 'queued'))) {
-            throw new Error('Sorry, your message did not go through. Please call 615-519-2951.');
-          }
+          throw new Error('Sorry, your message did not go through. Please call 615-519-2951.');
         }
 
         submitBtn.style.backgroundColor = '#526657'; // Success Green
